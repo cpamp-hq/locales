@@ -10,7 +10,7 @@ if (!ref) {
   process.exit(2);
 }
 
-const api = new URL('https://api.github.com/repos/seakee/CPA-Manager-Plus/contents/apps/web/src/i18n/locales/en.json');
+const api = new URL('https://api.github.com/repos/cpamp-hq/cpamp/contents/apps/web/src/i18n/locales/en.json');
 api.searchParams.set('ref', ref);
 const response = await fetch(api, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'for-cpamp-locales-sync' } });
 if (!response.ok) throw new Error(`upstream fetch failed: HTTP ${response.status}`);

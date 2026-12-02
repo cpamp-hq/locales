@@ -1,6 +1,6 @@
 # CPAMP Locales
 
-Community-maintained localization registry for [CPA Manager Plus](https://github.com/seakee/CPA-Manager-Plus).
+Community-maintained localization registry for [CPAMP](https://github.com/cpamp-hq/cpamp).
 
 ## Scope
 

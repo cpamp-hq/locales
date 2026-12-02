@@ -3,7 +3,7 @@
   "messageContractVersion": null,
   "publishable": false,
   "upstream": {
-    "repository": "seakee/CPA-Manager-Plus"
+    "repository": "cpamp-hq/cpamp"
   },
   "notes": [
     "Language Pack v1 envelope is reserved, but messageContractVersion 1 is not frozen yet.",

@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  deployments: read
 
 concurrency:
   group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'pages-main' || format('ci-{0}', github.ref) }}
@@ -42,44 +41,17 @@ jobs:
       - name: Run publisher regression tests
         run: npm test
 
-      - name: Resolve latest successful github-pages deployment SHA
-        id: live_pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          live_sha=""
-          if deployments="$(gh api "repos/${REPO}/deployments?environment=github-pages&per_page=10" --jq '.[] | "\(.id) \(.sha)"' 2>/dev/null)"; then
-            while read -r dep_id dep_sha; do
-              [ -n "$dep_id" ] || continue
-              state="$(gh api "repos/${REPO}/deployments/${dep_id}/statuses?per_page=1" --jq '.[0].state // ""' 2>/dev/null || true)"
-              if [ "$state" = "success" ]; then
-                live_sha="$dep_sha"
-                break
-              fi
-            done <<< "$deployments"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            echo "Failed to query live github-pages deployments on push to main" >&2
-            exit 1
-          fi
-          echo "live_pages_sha=${live_sha}"
-          echo "sha=${live_sha}" >> "$GITHUB_OUTPUT"
-
-      - name: Verify committed Registry matches deterministic build allowlist and retention policy
+      - name: Verify committed Registry matches deterministic build allowlist and live retention policy
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          LIVE_PAGES_SHA: ${{ steps.live_pages.outputs.sha }}
+          LIVE_CATALOG_URL: https://cpamp-hq.github.io/locales/catalog.json
         run: |
-          args=(--verify)
+          args=(--verify --live-catalog-url "$LIVE_CATALOG_URL")
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
             args+=(--base-ref "origin/${BASE_REF}")
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             args+=(--base-ref HEAD~1)
-          fi
-          if [ -n "$LIVE_PAGES_SHA" ] && git cat-file -e "${LIVE_PAGES_SHA}^{commit}" 2>/dev/null; then
-            args+=(--base-ref "$LIVE_PAGES_SHA")
           fi
           node scripts/build.mjs "${args[@]}"
           git diff --exit-code -- dist

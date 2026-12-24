@@ -165,6 +165,100 @@ async function enforceBaseRefPackRetention(rootDir, distDir, baseRef, candidateC
     }
   }
 }
+
+export async function enforceLiveCatalogRetention(
+  rootDir,
+  distDir,
+  liveCatalogUrl,
+  { maxPackBytes = MAX_PACK_BYTES, allowMissingLiveCatalog = false, fetchFn = globalThis.fetch } = {}
+) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(liveCatalogUrl);
+  } catch {
+    throw new Error(`invalid --live-catalog-url: ${liveCatalogUrl}`);
+  }
+  if (parsedUrl.protocol !== 'https:') {
+    throw new Error(`--live-catalog-url must use HTTPS: ${liveCatalogUrl}`);
+  }
+  if (typeof fetchFn !== 'function') {
+    throw new Error('fetch API is unavailable for live catalog retention check');
+  }
+
+  let response;
+  try {
+    response = await fetchFn(parsedUrl.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': 'cpamp-hq-locales-ci' },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`live catalog retention check failed fetching ${liveCatalogUrl}: ${detail}`);
+  }
+
+  if (response.status === 404 && allowMissingLiveCatalog) {
+    return { checkedCount: 0, missingAllowed: true };
+  }
+  if (!response.ok) {
+    throw new Error(
+      `live catalog retention check failed: HTTP ${response.status} from ${liveCatalogUrl}`
+    );
+  }
+
+  const rawBytes = new Uint8Array(await response.arrayBuffer());
+  if (rawBytes.byteLength > MAX_CATALOG_BYTES) {
+    throw new Error(
+      `live catalog from ${liveCatalogUrl} exceeds ${MAX_CATALOG_BYTES} bytes (${rawBytes.byteLength})`
+    );
+  }
+
+  let liveCatalog;
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+    liveCatalog = JSON.parse(decoded);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`live catalog from ${liveCatalogUrl} is not valid UTF-8 JSON: ${detail}`);
+  }
+
+  validateCatalogDocument(liveCatalog, maxPackBytes);
+  const prunedAllowlist = await readPrunedPackAllowlist(rootDir);
+
+  for (const entry of liveCatalog.languages) {
+    if (prunedAllowlist.has(entry.artifact)) {
+      throw new Error(
+        `contract/pruned-packs.json cannot prune live pack ${entry.artifact} currently served by ${liveCatalogUrl}`
+      );
+    }
+    const candidatePath = path.join(distDir, ...entry.artifact.split('/'));
+    let candidateBytes;
+    try {
+      candidateBytes = await readFile(candidatePath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        throw new Error(
+          `retention violation: live catalog artifact dist/${entry.artifact} (served by ${liveCatalogUrl}) is missing from candidate dist/`
+        );
+      }
+      throw error;
+    }
+    if (candidateBytes.byteLength !== entry.size) {
+      throw new Error(
+        `retention violation: live catalog artifact dist/${entry.artifact} size mismatch (live=${entry.size}, candidate=${candidateBytes.byteLength})`
+      );
+    }
+    const actualDigest = sha256(candidateBytes);
+    if (actualDigest !== entry.sha256) {
+      throw new Error(
+        `retention violation: live catalog artifact dist/${entry.artifact} SHA-256 mismatch (live=${entry.sha256}, candidate=${actualDigest})`
+      );
+    }
+  }
+
+  return { checkedCount: liveCatalog.languages.length, missingAllowed: false };
+}
+
 async function listRegularFilesStrict(baseDir, relPrefix = '') {
   const entries = await readdir(baseDir);
   entries.sort();
@@ -284,6 +378,9 @@ export async function buildRegistry(rootDir = ROOT, options = {}) {
     pruneRetired = false,
     baseRef = null,
     baseRefs = null,
+    liveCatalogUrl = null,
+    allowMissingLiveCatalog = false,
+    fetchFn = globalThis.fetch,
     silent = false,
   } = options;
   const effectiveBaseRefs = [
@@ -293,7 +390,6 @@ export async function buildRegistry(rootDir = ROOT, options = {}) {
   const log = (...args) => {
     if (!silent) console.log(...args);
   };
-
   await validateRepository(rootDir, { silent });
 
   const status = await readJson(path.join(rootDir, 'contract', 'status.json'));
@@ -451,8 +547,19 @@ export async function buildRegistry(rootDir = ROOT, options = {}) {
       for (const ref of effectiveBaseRefs) {
         await enforceBaseRefPackRetention(rootDir, distDir, ref, catalog);
       }
+      if (liveCatalogUrl) {
+        await enforceLiveCatalogRetention(rootDir, distDir, liveCatalogUrl, {
+          maxPackBytes,
+          allowMissingLiveCatalog,
+          fetchFn,
+        });
+      }
+      const retentionNotes = [
+        ...(effectiveBaseRefs.length > 0 ? [`git=[${effectiveBaseRefs.join(', ')}]`] : []),
+        ...(liveCatalogUrl ? [`live=${liveCatalogUrl}`] : []),
+      ];
       log(
-        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))${effectiveBaseRefs.length > 0 ? `; retention verified against [${effectiveBaseRefs.join(', ')}]` : ''}`
+        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))${retentionNotes.length > 0 ? `; retention verified against ${retentionNotes.join(' ')}` : ''}`
       );
       return { catalog, expectedFiles, retainedCount };
     }
@@ -471,12 +578,23 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const verify = args.includes('--verify');
   const pruneRetired = args.includes('--prune-retired');
+  const allowMissingLiveCatalog = args.includes('--allow-missing-live-catalog');
   const baseRefs = [];
+  let liveCatalogUrl = null;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--base-ref' && args[i + 1]?.trim()) {
       baseRefs.push(args[i + 1].trim());
       i += 1;
+    } else if (args[i] === '--live-catalog-url' && args[i + 1]?.trim()) {
+      liveCatalogUrl = args[i + 1].trim();
+      i += 1;
     }
   }
-  await buildRegistry(ROOT, { verify, pruneRetired, baseRefs });
+  await buildRegistry(ROOT, {
+    verify,
+    pruneRetired,
+    baseRefs,
+    liveCatalogUrl,
+    allowMissingLiveCatalog,
+  });
 }

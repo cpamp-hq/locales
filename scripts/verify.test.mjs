@@ -527,3 +527,137 @@ test('two-step deletion then reuse of a frozen v1 namespace as a string leaf is 
     /string value is forbidden where frozen v1 client defines a namespace object: language_manager/
   );
 });
+
+test('live catalog URL retention check protects actual served catalog and fails closed on errors', async (t) => {
+  const { dir, translationsV1 } = await createTempRepoFixture(t);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
+  git('init');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.com');
+
+  // Release A is actually served live on Pages
+  const buildA = await buildRegistry(dir, { silent: true });
+  const liveCatalogBytes = await readFile(path.join(dir, 'dist', 'catalog.json'));
+  const entryA = buildA.catalog.languages[0];
+  git('add', '.');
+  git('commit', '-m', 'release A');
+
+  // Release B updates translations and commits to Git (suppose Pages deploy for B was skipped)
+  const translationsV2 = structuredClone(translationsV1);
+  translationsV2.common.save = 'Сохранить изменения';
+  await writeFile(
+    path.join(dir, 'locales', 'ru', 'translations.json'),
+    JSON.stringify(translationsV2, null, 2) + '\n'
+  );
+  await buildRegistry(dir, { silent: true });
+  git('add', '.');
+  git('commit', '-m', 'release B');
+
+  const liveUrl = 'https://cpamp-hq.github.io/locales/catalog.json';
+  const mockOkFetch = async () =>
+    new Response(liveCatalogBytes, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+
+  // Retaining A alongside B passes live catalog check
+  await buildRegistry(dir, {
+    verify: true,
+    baseRef: 'HEAD',
+    liveCatalogUrl: liveUrl,
+    fetchFn: mockOkFetch,
+    silent: true,
+  });
+
+  // Release C tries to prune A (even listed in contract/pruned-packs.json): MUST FAIL because live catalog still serves A!
+  await rm(path.join(dir, 'dist', entryA.artifact));
+  await writeFile(
+    path.join(dir, 'contract', 'pruned-packs.json'),
+    JSON.stringify([entryA.artifact], null, 2) + '\n'
+  );
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        baseRef: 'HEAD',
+        liveCatalogUrl: liveUrl,
+        fetchFn: mockOkFetch,
+        silent: true,
+      }),
+    /cannot prune live pack/
+  );
+
+  // Restore A and remove pruned-packs.json, then verify fail-closed error paths
+  await rm(path.join(dir, 'contract', 'pruned-packs.json'));
+  git('checkout', 'HEAD', '--', `dist/${entryA.artifact}`);
+
+  // HTTP 500 fails closed
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        liveCatalogUrl: liveUrl,
+        fetchFn: async () => new Response('error', { status: 500 }),
+        silent: true,
+      }),
+    /HTTP 500/
+  );
+
+  // Network failure fails closed
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        liveCatalogUrl: liveUrl,
+        fetchFn: async () => {
+          throw new Error('network down');
+        },
+        silent: true,
+      }),
+    /network down/
+  );
+
+  // HTTP 404 fails closed unless allowMissingLiveCatalog is explicitly set
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        liveCatalogUrl: liveUrl,
+        fetchFn: async () => new Response('not found', { status: 404 }),
+        silent: true,
+      }),
+    /HTTP 404/
+  );
+  await buildRegistry(dir, {
+    verify: true,
+    liveCatalogUrl: liveUrl,
+    allowMissingLiveCatalog: true,
+    fetchFn: async () => new Response('not found', { status: 404 }),
+    silent: true,
+  });
+
+  // Malformed JSON or invalid schema fails closed
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        liveCatalogUrl: liveUrl,
+        fetchFn: async () => new Response('{"bad":true}', { status: 200 }),
+        silent: true,
+      }),
+    /unexpected catalog property/
+  );
+
+  // Non-HTTPS URL fails closed
+  await assert.rejects(
+    () =>
+      buildRegistry(dir, {
+        verify: true,
+        liveCatalogUrl: 'http://cpamp-hq.github.io/locales/catalog.json',
+        fetchFn: mockOkFetch,
+        silent: true,
+      }),
+    /must use HTTPS/
+  );
+});

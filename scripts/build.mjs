@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import {
+  access,
   copyFile,
   lstat,
   mkdir,
@@ -29,8 +31,140 @@ import {
 import { validateRepository } from './validate.mjs';
 
 const PACK_FILENAME_RE = /^([a-f0-9]{64})\.json$/;
+const PRUNED_PACK_PATH_RE = /^packs\/([^/]+)\/([a-f0-9]{64})\.json$/;
 const ROOT_NOTICE_FILES = ['LICENSE', 'NOTICE.md'];
+const exists = async (file) => access(file).then(() => true, () => false);
 
+function readGitBytesAtRef(rootDir, gitRef, repoRelativePath) {
+  try {
+    return execFileSync('git', ['show', `${gitRef}:${repoRelativePath}`], {
+      cwd: rootDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    const stderr = String(error?.stderr ?? '');
+    if (
+      stderr.includes('does not exist') ||
+      stderr.includes('exists on disk, but not in') ||
+      stderr.includes('Not a valid object name')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function listGitPathsAtRef(rootDir, gitRef, repoSubdir) {
+  try {
+    const raw = execFileSync('git', ['ls-tree', '-r', '--name-only', gitRef, '--', repoSubdir], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .sort();
+  } catch (error) {
+    const stderr = String(error?.stderr ?? '');
+    if (stderr.includes('Not a valid object name')) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+async function readPrunedPackAllowlist(rootDir) {
+  const filePath = path.join(rootDir, 'contract', 'pruned-packs.json');
+  if (!(await exists(filePath))) return new Set();
+  const parsed = await readJson(filePath);
+  if (!Array.isArray(parsed)) {
+    throw new Error('contract/pruned-packs.json must be a JSON array of packs/<locale>/<sha256>.json paths');
+  }
+  const allowlist = new Set();
+  for (const entry of parsed) {
+    if (typeof entry !== 'string' || !PRUNED_PACK_PATH_RE.test(entry)) {
+      throw new Error(`contract/pruned-packs.json contains invalid pack path: ${String(entry)}`);
+    }
+    allowlist.add(entry);
+  }
+  return allowlist;
+}
+
+async function enforceBaseRefPackRetention(rootDir, distDir, baseRef, candidateCatalog) {
+  const baseCatalogBytes = readGitBytesAtRef(rootDir, baseRef, 'dist/catalog.json');
+  const basePackRepoPaths = listGitPathsAtRef(rootDir, baseRef, 'dist/packs');
+  const prunedAllowlist = await readPrunedPackAllowlist(rootDir);
+
+  const candidateActiveArtifacts = new Set(
+    (candidateCatalog?.languages ?? []).map((entry) => entry.artifact)
+  );
+  const baseActiveArtifacts = new Set();
+  if (baseCatalogBytes) {
+    const baseCatalog = JSON.parse(baseCatalogBytes.toString('utf8'));
+    for (const entry of baseCatalog?.languages ?? []) {
+      if (typeof entry?.artifact === 'string') {
+        baseActiveArtifacts.add(entry.artifact);
+      }
+    }
+  }
+
+  for (const activeArtifact of baseActiveArtifacts) {
+    if (prunedAllowlist.has(activeArtifact)) {
+      throw new Error(
+        `contract/pruned-packs.json cannot prune active pack ${activeArtifact} referenced by ${baseRef}:dist/catalog.json`
+      );
+    }
+  }
+  for (const activeArtifact of candidateActiveArtifacts) {
+    if (prunedAllowlist.has(activeArtifact)) {
+      throw new Error(
+        `contract/pruned-packs.json cannot list current active pack ${activeArtifact}`
+      );
+    }
+  }
+
+  const requiredPackRelPaths = new Set();
+  for (const activeArtifact of baseActiveArtifacts) {
+    requiredPackRelPaths.add(activeArtifact);
+  }
+  for (const repoPath of basePackRepoPaths) {
+    if (!repoPath.startsWith('dist/')) continue;
+    const relPath = repoPath.slice('dist/'.length);
+    if (baseActiveArtifacts.has(relPath) || !prunedAllowlist.has(relPath)) {
+      requiredPackRelPaths.add(relPath);
+    }
+  }
+
+  for (const relPath of [...requiredPackRelPaths].sort()) {
+    const baseBytes = readGitBytesAtRef(rootDir, baseRef, `dist/${relPath}`);
+    if (!baseBytes) {
+      throw new Error(
+        `base revision ${baseRef} references dist/${relPath} in catalog.json, but artifact is missing from ${baseRef}`
+      );
+    }
+    const candidatePath = path.join(distDir, ...relPath.split('/'));
+    let candidateBytes;
+    try {
+      candidateBytes = await readFile(candidatePath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        const reason = baseActiveArtifacts.has(relPath)
+          ? `is still referenced by ${baseRef}:dist/catalog.json and must be retained to prevent 404s for open clients`
+          : `was present in ${baseRef} and is not listed in contract/pruned-packs.json`;
+        throw new Error(`retention violation: dist/${relPath} was deleted (${reason})`);
+      }
+      throw error;
+    }
+    if (Buffer.compare(baseBytes, candidateBytes) !== 0) {
+      throw new Error(
+        `retention violation: immutable artifact dist/${relPath} differs from ${baseRef}`
+      );
+    }
+  }
+}
 async function listRegularFilesStrict(baseDir, relPrefix = '') {
   const entries = await readdir(baseDir);
   entries.sort();
@@ -145,7 +279,7 @@ async function copyTree(srcDir, dstDir) {
 }
 
 export async function buildRegistry(rootDir = ROOT, options = {}) {
-  const { verify = false, pruneRetired = false, silent = false } = options;
+  const { verify = false, pruneRetired = false, baseRef = null, silent = false } = options;
   const log = (...args) => {
     if (!silent) console.log(...args);
   };
@@ -304,12 +438,14 @@ export async function buildRegistry(rootDir = ROOT, options = {}) {
           throw new Error(`dist/${relPath} differs from deterministic build output; run npm run build`);
         }
       }
+      if (baseRef) {
+        await enforceBaseRefPackRetention(rootDir, distDir, baseRef, catalog);
+      }
       log(
-        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))`
+        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))${baseRef ? `; retention verified against ${baseRef}` : ''}`
       );
       return { catalog, expectedFiles, retainedCount };
     }
-
     await rm(distDir, { recursive: true, force: true });
     await copyTree(stageDir, distDir);
     log(
@@ -325,5 +461,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const verify = args.includes('--verify');
   const pruneRetired = args.includes('--prune-retired');
-  await buildRegistry(ROOT, { verify, pruneRetired });
+  const baseIdx = args.indexOf('--base-ref');
+  const baseRef = baseIdx >= 0 ? args[baseIdx + 1]?.trim() || null : null;
+  await buildRegistry(ROOT, { verify, pruneRetired, baseRef });
 }

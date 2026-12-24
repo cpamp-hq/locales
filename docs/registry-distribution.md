@@ -61,9 +61,11 @@ To prevent 404 errors for clients that fetched `catalog.json` shortly before a
 registry update, `npm run build` retains previously published, verified
 `packs/<locale>/<sha256>.json` artifacts alongside the new artifact. Each
 retained pack is re-verified for SHA-256 integrity, size bounds, and Language
-Pack v1 compatibility during every build and CI check. Retired hashes are
-removed only explicitly via `npm run build -- --prune-retired` after a
-compatibility window.
+Pack v1 compatibility during every build and CI check. CI enforces retention
+against the base revision (`--base-ref`): artifacts still referenced by the
+previous `dist/catalog.json` cannot be deleted, and older retired hashes can be
+pruned only when explicitly reviewed in `contract/pruned-packs.json` alongside
+`npm run build -- --prune-retired`.
 
 Every published `dist/` bundle also includes `LICENSE` and `NOTICE.md` alongside
 `catalog.json` and `packs/` to preserve MIT license and provenance notices

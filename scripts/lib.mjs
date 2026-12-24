@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -51,6 +51,129 @@ export const FROZEN_V1_CONTRACT_RULES = Object.freeze({
     }),
   }),
 });
+
+/**
+ * Frozen set of object namespace paths present in the shipped CPAMP v1 client
+ * English baseline (`cpamp-hq/cpamp@d004803476f5ef2e9de6b201b81d978f5cbdc2c8`).
+ * Existing CPAMP v1 clients reject any Language Pack containing an object path
+ * outside their bundled English `sourceParentPaths`, so v1 updates may add
+ * string leaves under these existing namespaces but cannot introduce new
+ * namespace objects without a coordinated contract version migration.
+ */
+export const FROZEN_V1_CLIENT_NAMESPACE_PATHS = Object.freeze([
+  'accountPolicy',
+  'account_actions',
+  'accounts',
+  'ai_providers',
+  'antigravity_quota',
+  'antigravity_subscription',
+  'api_keys',
+  'app_footer_license',
+  'auth_files',
+  'auth_login',
+  'auto_login',
+  'basic_settings',
+  'bootstrap_discovery',
+  'bootstrap_journey',
+  'claude_quota',
+  'claude_reset',
+  'codex_quota',
+  'codex_reauth',
+  'common',
+  'config_management',
+  'config_management.diff',
+  'config_management.manager',
+  'config_management.tabs',
+  'config_management.visual',
+  'config_management.visual.api_keys',
+  'config_management.visual.common',
+  'config_management.visual.payload_rules',
+  'config_management.visual.sections',
+  'config_management.visual.sections.auth',
+  'config_management.visual.sections.headers',
+  'config_management.visual.sections.network',
+  'config_management.visual.sections.payload',
+  'config_management.visual.sections.quota',
+  'config_management.visual.sections.remote',
+  'config_management.visual.sections.server',
+  'config_management.visual.sections.streaming',
+  'config_management.visual.sections.system',
+  'config_management.visual.sections.tls',
+  'config_management.visual.validation',
+  'configuration_reference',
+  'configuration_workspace',
+  'connection',
+  'console_shell',
+  'console_workspace',
+  'cpa_updates',
+  'cpa_updates.failures',
+  'cpa_updates.flow',
+  'dashboard',
+  'database_maintenance',
+  'footer',
+  'fresh_access_info',
+  'fresh_adopt',
+  'fresh_adopt.blockers',
+  'fresh_adopt.copy',
+  'fresh_adopt.reasons',
+  'fresh_adopt.resources',
+  'fresh_artifact',
+  'fresh_bootstrap',
+  'fresh_external',
+  'fresh_key_workspace',
+  'fullweb',
+  'header',
+  'kimi_quota',
+  'language',
+  'language_manager',
+  'login',
+  'logs',
+  'manager_updates',
+  'model_prices',
+  'monitoring',
+  'monitoring.drilldown_chip',
+  'nav',
+  'notification',
+  'oauth_excluded',
+  'oauth_model_alias',
+  'plans',
+  'plans.antigravity',
+  'plans.claude',
+  'plans.codex',
+  'plans.codex.business_premium_5x',
+  'plans.codex.business_usage_based',
+  'plans.codex.edu',
+  'plans.codex.edu_plus',
+  'plans.codex.edu_pro',
+  'plans.codex.enterprise_automation',
+  'plans.codex.enterprise_usage_based',
+  'plugin_management',
+  'plugin_resource',
+  'plugin_store',
+  'runtime_status',
+  'service_health',
+  'sidebar',
+  'siwc',
+  'stats',
+  'status_bar',
+  'system_info',
+  'theme',
+  'title',
+  'upgrade_entry',
+  'upgrade_wizard',
+  'upgrade_wizard.execution',
+  'upgrade_wizard.main',
+  'usage_analytics',
+  'usage_analytics.client_category',
+  'usage_maintenance',
+  'usage_service_errors',
+  'usage_stats',
+  'usage_time_range',
+  'vertex_import',
+  'visual_effects',
+  'xai_quota',
+]);
+export const FROZEN_V1_CLIENT_NAMESPACE_SET = new Set(FROZEN_V1_CLIENT_NAMESPACE_PATHS);
 
 export const FULLWEB_MODULE_NAMESPACES = [
   'app_footer_license',
@@ -347,6 +470,15 @@ export function validateMessageContractDocument(contract, sourceMessages) {
       `message contract pluralFamilies mismatch with source/en.json: contract=[${contract.pluralFamilies}] source=[${expectedPlurals}]`
     );
   }
+
+  const sourceParents = collectParentObjectPaths(sourceMessages);
+  for (const parentPath of sourceParents) {
+    if (!FROZEN_V1_CLIENT_NAMESPACE_SET.has(parentPath)) {
+      throw new Error(
+        `breaking v1 namespace object "${parentPath}" in source/en.json is unknown to frozen CPAMP v1 clients; coordinated contract version migration required`
+      );
+    }
+  }
 }
 
 export function assertCompatibleBaselineUpgrade(
@@ -359,6 +491,14 @@ export function assertCompatibleBaselineUpgrade(
 
   const currentParents = collectParentObjectPaths(currentSourceMessages);
   const nextParents = collectParentObjectPaths(nextSourceMessages);
+
+  for (const parentPath of nextParents) {
+    if (!currentParents.has(parentPath) || !FROZEN_V1_CLIENT_NAMESPACE_SET.has(parentPath)) {
+      throw new Error(
+        `breaking v1 namespace addition at ${parentPath}: existing v1 clients reject object paths absent from their bundled English baseline; coordinated contract version migration required`
+      );
+    }
+  }
 
   for (const [key, currentMessage] of currentSourceMessages.entries()) {
     if (nextParents.has(key)) {
@@ -468,8 +608,8 @@ export function validateTranslationsAgainstBaseline(locale, sourceMessages, targ
     if (isReservedFullWebPath(objectPath)) {
       throw new Error(`reserved Full Web module namespace cannot be nested under fullweb: ${objectPath}`);
     }
-    if (!sourceParentPaths.has(objectPath)) {
-      throw new Error(`object value is forbidden outside known English namespace paths: ${objectPath}`);
+    if (!sourceParentPaths.has(objectPath) || !FROZEN_V1_CLIENT_NAMESPACE_SET.has(objectPath)) {
+      throw new Error(`object value is forbidden outside frozen v1 client namespace paths: ${objectPath}`);
     }
   }
 
@@ -697,4 +837,61 @@ export function countLegacyArrays(value) {
   };
   walk(value);
   return arrays;
+}
+
+export async function writeFilesTransactionally(entries, options = {}) {
+  const renameFn = options.renameFn ?? rename;
+  const staged = [];
+  const backups = [];
+  const completed = [];
+  const stamp = `${process.pid}-${Date.now()}`;
+
+  try {
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      const { target, content } = entries[idx];
+      const tmp = `${target}.tmp-${stamp}-${idx}`;
+      await writeFile(tmp, content);
+      staged.push({ tmp, target });
+    }
+
+    for (const { target } of staged) {
+      try {
+        const previous = await readFile(target);
+        backups.push({ target, existed: true, previous });
+      } catch (error) {
+        if (error?.code === 'ENOENT') {
+          backups.push({ target, existed: false, previous: null });
+        } else {
+          throw error;
+        }
+      }
+    }
+
+    for (let idx = 0; idx < staged.length; idx += 1) {
+      const { tmp, target } = staged[idx];
+      await renameFn(tmp, target);
+      completed.push(idx);
+    }
+  } catch (error) {
+    for (let i = completed.length - 1; i >= 0; i -= 1) {
+      const idx = completed[i];
+      const backup = backups[idx];
+      if (!backup) continue;
+      try {
+        if (backup.existed) {
+          const rollbackTmp = `${backup.target}.rollback-${stamp}-${idx}`;
+          await writeFile(rollbackTmp, backup.previous);
+          await rename(rollbackTmp, backup.target);
+        } else {
+          await rm(backup.target, { force: true });
+        }
+      } catch {
+        // Best-effort rollback of remaining targets
+      }
+    }
+    for (const { tmp } of staged) {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
+    throw error;
+  }
 }

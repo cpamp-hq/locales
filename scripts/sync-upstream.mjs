@@ -1,4 +1,4 @@
-import { access, rename, rm, writeFile } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import path from 'node:path';
 import {
   ROOT,
@@ -10,8 +10,8 @@ import {
   sha256,
   stableJson,
   validateMessageContractDocument,
+  writeFilesTransactionally,
 } from './lib.mjs';
-
 const exists = async (file) => access(file).then(() => true, () => false);
 const COMMIT_SHA_RE = /^[a-f0-9]{40}$/;
 
@@ -72,25 +72,6 @@ async function fetchUpstreamJsonAtSha(repoPath, commitSha) {
   return JSON.parse(raw);
 }
 
-async function writeFilesAtomically(entries) {
-  const staged = [];
-  try {
-    for (const { target, content } of entries) {
-      const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
-      await writeFile(tmp, content);
-      staged.push({ tmp, target });
-    }
-    for (const { tmp, target } of staged) {
-      await rename(tmp, target);
-    }
-  } catch (error) {
-    for (const { tmp } of staged) {
-      await rm(tmp, { force: true }).catch(() => {});
-    }
-    throw error;
-  }
-}
-
 const resolvedSha = await resolveUpstreamCommitSha(requestedRef);
 const parsedEnglish = await fetchUpstreamJsonAtSha('apps/web/src/i18n/locales/en.json', resolvedSha);
 const arrays = countLegacyArrays(parsedEnglish);
@@ -132,12 +113,11 @@ const nextStatus = {
   },
 };
 
-await writeFilesAtomically([
+await writeFilesTransactionally([
   { target: sourcePath, content: JSON.stringify(parsedEnglish, null, 2) + '\n' },
   { target: contractPath, content: JSON.stringify(parsedContract, null, 2) + '\n' },
   { target: statusPath, content: JSON.stringify(nextStatus, null, 2) + '\n' },
 ]);
-
 console.log(
   `synced English source and message-contract-v${contractVersion} from ${repository}@${resolvedSha} (requested ${requestedRef}); revision=sha256:${sha256(stableJson(parsedEnglish))}`
 );

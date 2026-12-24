@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   copyFile,
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -25,6 +27,7 @@ import {
   validateMessageContractDocument,
   validateRichMessageValue,
   validateTranslationsAgainstBaseline,
+  writeFilesTransactionally,
 } from './lib.mjs';
 import { buildRegistry } from './build.mjs';
 import { validateRepository } from './validate.mjs';
@@ -266,10 +269,41 @@ test('same-version breaking baseline placeholder or shape changes are rejected',
         flattenStrings(brokenShapeEn),
         contract
       ),
-    /breaking v1 baseline change/
+    /breaking v1 (baseline change|namespace object)/
+  );
+
+  // Turning an existing namespace object into a string leaf under v1 is rejected
+  const collapsedNsEn = structuredClone(sourceEn);
+  collapsedNsEn.common = 'Collapsed';
+  assert.throws(
+    () =>
+      assertCompatibleBaselineUpgrade(
+        currentFlat,
+        contract,
+        flattenStrings(collapsedNsEn),
+        contract
+      ),
+    /breaking v1 baseline change at common: namespace object became string leaf/
+  );
+
+  // Introducing a brand-new namespace object under v1 is rejected (breaks pinned v1 clients)
+  const newNamespaceEn = structuredClone(sourceEn);
+  newNamespaceEn.brand_new_feature = { title: 'New feature' };
+  assert.throws(
+    () =>
+      assertCompatibleBaselineUpgrade(
+        currentFlat,
+        contract,
+        flattenStrings(newNamespaceEn),
+        contract
+      ),
+    /breaking v1 namespace object/
+  );
+  assert.throws(
+    () => validateMessageContractDocument(contract, flattenStrings(newNamespaceEn)),
+    /breaking v1 namespace object/
   );
 });
-
 test('validator enforces strict Language Pack v1 negative cases', async () => {
   const contract = await readJson(path.join(ROOT, 'contract', 'message-contract-v1.json'));
   const enFlat = flattenStrings(await readJson(path.join(ROOT, 'source', 'en.json')));
@@ -300,7 +334,7 @@ test('validator enforces strict Language Pack v1 negative cases', async () => {
         { unknown_namespace: { key: 'val' } },
         contract
       ),
-    /outside known English namespace/
+    /outside frozen v1 client namespace paths/
   );
   assert.throws(
     () =>
@@ -354,4 +388,113 @@ test('validator enforces strict Language Pack v1 negative cases', async () => {
     double: ['name'],
     single: ['count'],
   });
+});
+
+test('base-ref retention check rejects deleting previous catalog pack and gates retired pruning on contract/pruned-packs.json', async (t) => {
+  const { dir, translationsV1 } = await createTempRepoFixture(t);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
+
+  git('init');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.com');
+
+  // Release A committed as base
+  const buildA = await buildRegistry(dir, { silent: true });
+  const entryA = buildA.catalog.languages[0];
+  git('add', '.');
+  git('commit', '-m', 'release A');
+
+  // Release B updates translations
+  const translationsV2 = structuredClone(translationsV1);
+  translationsV2.common.save = 'Сохранить изменения';
+  await writeFile(
+    path.join(dir, 'locales', 'ru', 'translations.json'),
+    JSON.stringify(translationsV2, null, 2) + '\n'
+  );
+  const buildB = await buildRegistry(dir, { silent: true });
+  const entryB = buildB.catalog.languages[0];
+  assert.notEqual(entryB.sha256, entryA.sha256);
+
+  // Retaining A alongside B passes verify --base-ref HEAD
+  await buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true });
+
+  // Deleting A while HEAD's catalog still references A MUST fail verify --base-ref HEAD
+  await rm(path.join(dir, 'dist', entryA.artifact));
+  await assert.rejects(
+    () => buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true }),
+    /retention violation: dist\/packs\/ru\/.*was deleted/
+  );
+
+  // Listing active base catalog pack A in contract/pruned-packs.json MUST still fail
+  await writeFile(
+    path.join(dir, 'contract', 'pruned-packs.json'),
+    JSON.stringify([entryA.artifact], null, 2) + '\n'
+  );
+  await assert.rejects(
+    () => buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true }),
+    /cannot prune active pack/
+  );
+  await rm(path.join(dir, 'contract', 'pruned-packs.json'));
+
+  // Restore A via git checkout, commit release B (retaining A + B)
+  git('checkout', 'HEAD', '--', `dist/${entryA.artifact}`);
+  await buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true });
+  git('add', '.');
+  git('commit', '-m', 'release B');
+
+  // Now in Release C, HEAD's catalog points to B (so A is an older retired pack).
+  // Deleting A without listing it in contract/pruned-packs.json fails:
+  await rm(path.join(dir, 'dist', entryA.artifact));
+  await assert.rejects(
+    () => buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true }),
+    /not listed in contract\/pruned-packs\.json/
+  );
+
+  // Explicitly authorizing A in contract/pruned-packs.json allows pruning A while keeping B:
+  await writeFile(
+    path.join(dir, 'contract', 'pruned-packs.json'),
+    JSON.stringify([entryA.artifact], null, 2) + '\n'
+  );
+  await buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true });
+});
+
+test('writeFilesTransactionally rolls back all updated files when a later rename fails', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cpamp-locales-tx-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const f1 = path.join(dir, 'en.json');
+  const f2 = path.join(dir, 'contract.json');
+  const f3 = path.join(dir, 'status.json');
+
+  await writeFile(f1, '{"v":1}\n');
+  await writeFile(f2, '{"c":1}\n');
+  await writeFile(f3, '{"ref":"old"}\n');
+
+  let calls = 0;
+  const failingRename = async (src, dst) => {
+    calls += 1;
+    if (calls === 3) {
+      throw new Error('injected failure on third rename');
+    }
+    return rename(src, dst);
+  };
+
+  await assert.rejects(
+    () =>
+      writeFilesTransactionally(
+        [
+          { target: f1, content: '{"v":2}\n' },
+          { target: f2, content: '{"c":2}\n' },
+          { target: f3, content: '{"ref":"new"}\n' },
+        ],
+        { renameFn: failingRename }
+      ),
+    /injected failure on third rename/
+  );
+
+  // All three files must remain at their original contents
+  assert.equal(await readFile(f1, 'utf8'), '{"v":1}\n');
+  assert.equal(await readFile(f2, 'utf8'), '{"c":1}\n');
+  assert.equal(await readFile(f3, 'utf8'), '{"ref":"old"}\n');
 });

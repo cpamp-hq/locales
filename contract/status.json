@@ -1,13 +1,13 @@
 {
-  "status": "pending-i18n-a",
-  "messageContractVersion": null,
-  "publishable": false,
+  "status": "active",
+  "messageContractVersion": 1,
+  "publishable": true,
   "upstream": {
-    "repository": "cpamp-hq/cpamp"
+    "repository": "cpamp-hq/cpamp",
+    "ref": "d004803476f5ef2e9de6b201b81d978f5cbdc2c8"
   },
   "notes": [
-    "Language Pack v1 envelope is reserved, but messageContractVersion 1 is not frozen yet.",
-    "Legacy zh-TW and ru seeds may contain pre-contract array-valued messages.",
-    "No locale may become publishable until CPAMP I18N-A is accepted."
+    "messageContractVersion 1 is active and aligned with CPAMP Language Pack v1 runtime validation.",
+    "Community locales marked publishable: true are built into content-addressed Registry artifacts under dist/."
   ]
 }

@@ -1,0 +1,357 @@
+import assert from 'node:assert/strict';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  FROZEN_V1_CONTRACT_RULES,
+  ROOT,
+  assertCompatibleBaselineUpgrade,
+  canonicalLocale,
+  extractPlaceholders,
+  flattenStrings,
+  readJson,
+  sha256,
+  validateCatalogDocument,
+  validateLanguagePackDocument,
+  validateMessageContractDocument,
+  validateRichMessageValue,
+  validateTranslationsAgainstBaseline,
+} from './lib.mjs';
+import { buildRegistry } from './build.mjs';
+import { validateRepository } from './validate.mjs';
+
+async function createTempRepoFixture(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cpamp-locales-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(path.join(dir, 'contract'), { recursive: true });
+  await mkdir(path.join(dir, 'source'), { recursive: true });
+  await mkdir(path.join(dir, 'locales', 'ru'), { recursive: true });
+
+  await copyFile(path.join(ROOT, 'LICENSE'), path.join(dir, 'LICENSE'));
+  await copyFile(path.join(ROOT, 'NOTICE.md'), path.join(dir, 'NOTICE.md'));
+
+  const sourceEn = {
+    common: {
+      save: 'Save',
+      greeting: 'Hello {{name}}',
+      single_ph: 'Count: {count}',
+    },
+    database_maintenance: {
+      query_index_count_one: '{{count}} index',
+      query_index_count_other: '{{count}} indexes',
+    },
+    oauth_model_alias: {
+      delete_alias_confirm: 'Delete alias <code>{{alias}}</code>?',
+      delete_link_confirm: 'Delete link <code>{{link}}</code>?',
+    },
+  };
+  const contract = {
+    ...FROZEN_V1_CONTRACT_RULES,
+    pluralFamilies: ['database_maintenance.query_index_count'],
+  };
+  const status = {
+    status: 'active',
+    messageContractVersion: 1,
+    publishable: true,
+    upstream: {
+      repository: 'cpamp-hq/cpamp',
+      ref: 'd004803476f5ef2e9de6b201b81d978f5cbdc2c8',
+    },
+  };
+  const manifest = {
+    schemaVersion: 1,
+    locale: 'ru',
+    nativeName: 'Русский',
+    direction: 'ltr',
+    status: 'community',
+    publishable: true,
+    messageContractVersion: 1,
+    provenance: {
+      repository: 'cpamp-hq/cpamp',
+      ref: 'd004803476f5ef2e9de6b201b81d978f5cbdc2c8',
+      path: 'apps/web/src/i18n/locales/ru.json',
+      license: 'MIT',
+    },
+  };
+  const translationsV1 = {
+    common: {
+      save: 'Сохранить',
+      greeting: 'Привет, {{name}}',
+      single_ph: 'Количество: {count}',
+    },
+    database_maintenance: {
+      query_index_count_one: '{{count}} индекс',
+      query_index_count_few: '{{count}} индекса',
+      query_index_count_many: '{{count}} индексов',
+      query_index_count_other: '{{count}} индекса',
+    },
+    oauth_model_alias: {
+      delete_alias_confirm: 'Удалить псевдоним <code>{{alias}}</code>?',
+      delete_link_confirm: 'Удалить связь <code>{{link}}</code>?',
+    },
+  };
+
+  await writeFile(path.join(dir, 'source', 'en.json'), JSON.stringify(sourceEn, null, 2) + '\n');
+  await writeFile(
+    path.join(dir, 'contract', 'message-contract-v1.json'),
+    JSON.stringify(contract, null, 2) + '\n'
+  );
+  await writeFile(
+    path.join(dir, 'contract', 'status.json'),
+    JSON.stringify(status, null, 2) + '\n'
+  );
+  await writeFile(
+    path.join(dir, 'locales', 'ru', 'manifest.json'),
+    JSON.stringify(manifest, null, 2) + '\n'
+  );
+  await writeFile(
+    path.join(dir, 'locales', 'ru', 'translations.json'),
+    JSON.stringify(translationsV1, null, 2) + '\n'
+  );
+
+  return { dir, sourceEn, contract, translationsV1 };
+}
+
+test('two-release retention keeps release A pack downloadable and hash-verified after release B', async (t) => {
+  const { dir, translationsV1 } = await createTempRepoFixture(t);
+
+  // Release A
+  const buildA = await buildRegistry(dir, { silent: true });
+  const entryA = buildA.catalog.languages.find((l) => l.locale === 'ru');
+  assert.ok(entryA);
+  const bytesA = await readFile(path.join(dir, 'dist', entryA.artifact));
+  assert.equal(sha256(bytesA), entryA.sha256);
+
+  // Verify MIT notice files are published in dist/
+  const distLicense = await readFile(path.join(dir, 'dist', 'LICENSE'), 'utf8');
+  const distNotice = await readFile(path.join(dir, 'dist', 'NOTICE.md'), 'utf8');
+  assert.ok(distLicense.includes('MIT License'));
+  assert.ok(distNotice.includes('MIT License'));
+
+  // Release B (wording update)
+  const translationsV2 = structuredClone(translationsV1);
+  translationsV2.common.save = 'Сохранить изменения';
+  await writeFile(
+    path.join(dir, 'locales', 'ru', 'translations.json'),
+    JSON.stringify(translationsV2, null, 2) + '\n'
+  );
+
+  const buildB = await buildRegistry(dir, { silent: true });
+  const entryB = buildB.catalog.languages.find((l) => l.locale === 'ru');
+  assert.ok(entryB);
+  assert.notEqual(entryB.sha256, entryA.sha256);
+  assert.equal(buildB.retainedCount, 1);
+
+  // Release A's content-addressed artifact MUST still exist and verify byte-for-byte
+  const retainedBytesA = await readFile(path.join(dir, 'dist', entryA.artifact));
+  assert.equal(Buffer.compare(retainedBytesA, bytesA), 0);
+  assert.equal(sha256(retainedBytesA), entryA.sha256);
+
+  // Release B's artifact is also present and valid
+  const bytesB = await readFile(path.join(dir, 'dist', entryB.artifact));
+  assert.equal(sha256(bytesB), entryB.sha256);
+
+  // Strict verify mode passes with both A (retained) and B (current)
+  const verified = await buildRegistry(dir, { verify: true, silent: true });
+  assert.equal(verified.retainedCount, 1);
+
+  // Explicit --prune-retired removes release A and keeps release B
+  const pruned = await buildRegistry(dir, { pruneRetired: true, silent: true });
+  assert.equal(pruned.retainedCount, 0);
+  await assert.rejects(() => readFile(path.join(dir, 'dist', entryA.artifact)));
+  assert.equal(sha256(await readFile(path.join(dir, 'dist', entryB.artifact))), entryB.sha256);
+});
+
+test('dist verification rejects stray files, ignored files, tampered packs, and symlinks', async (t) => {
+  const { dir } = await createTempRepoFixture(t);
+  const { catalog } = await buildRegistry(dir, { silent: true });
+  const entry = catalog.languages[0];
+
+  // Stray root file
+  await writeFile(path.join(dir, 'dist', 'unexpected.txt'), 'stray');
+  await assert.rejects(() => buildRegistry(dir, { verify: true, silent: true }), /inventory mismatch/);
+  await rm(path.join(dir, 'dist', 'unexpected.txt'));
+
+  // Symlink inside dist/
+  await symlink(path.join(dir, 'LICENSE'), path.join(dir, 'dist', 'link.txt'));
+  await assert.rejects(() => buildRegistry(dir, { verify: true, silent: true }), /symlink is forbidden/);
+  await rm(path.join(dir, 'dist', 'link.txt'));
+
+  // Tampered pack bytes
+  const packPath = path.join(dir, 'dist', entry.artifact);
+  const original = await readFile(packPath);
+  await writeFile(packPath, Buffer.concat([original, Buffer.from(' ')]));
+  await assert.rejects(() => buildRegistry(dir, { verify: true, silent: true }), /differs from deterministic build/);
+});
+
+test('v1 runtime gate rejects messageContractVersion 2 and descriptor drift', async (t) => {
+  const { dir, sourceEn, contract } = await createTempRepoFixture(t);
+  const enFlat = flattenStrings(sourceEn);
+
+  // Reject v2 contract descriptor
+  assert.throws(
+    () => validateMessageContractDocument({ ...contract, messageContractVersion: 2 }, enFlat),
+    /unsupported messageContractVersion 2/
+  );
+
+  // Reject weakened allowedRichTags
+  assert.throws(
+    () => validateMessageContractDocument({ ...contract, allowedRichTags: ['code', 'script'] }, enFlat),
+    /allowedRichTags drifted/
+  );
+
+  // Reject v2 in catalog
+  assert.throws(
+    () =>
+      validateCatalogDocument({
+        schemaVersion: 1,
+        messageContractVersion: 2,
+        sourceRevision: 'sha256:' + 'a'.repeat(64),
+        languages: [],
+      }),
+    /catalog messageContractVersion must be 1 or null/
+  );
+
+  // Reject v2 in status.json
+  await writeFile(
+    path.join(dir, 'contract', 'status.json'),
+    JSON.stringify({ status: 'active', messageContractVersion: 2, publishable: true }, null, 2)
+  );
+  await assert.rejects(() => validateRepository(dir, { silent: true }), /requires messageContractVersion=1/);
+});
+
+test('same-version breaking baseline placeholder or shape changes are rejected', async (t) => {
+  const { sourceEn, contract } = await createTempRepoFixture(t);
+  const currentFlat = flattenStrings(sourceEn);
+
+  // Additive key is compatible
+  const additiveEn = structuredClone(sourceEn);
+  additiveEn.common.new_label = 'New label';
+  assert.doesNotThrow(() =>
+    assertCompatibleBaselineUpgrade(currentFlat, contract, flattenStrings(additiveEn), contract)
+  );
+
+  // Changing placeholder under v1 is rejected
+  const brokenPlaceholderEn = structuredClone(sourceEn);
+  brokenPlaceholderEn.common.greeting = 'Hello {{username}}';
+  assert.throws(
+    () =>
+      assertCompatibleBaselineUpgrade(
+        currentFlat,
+        contract,
+        flattenStrings(brokenPlaceholderEn),
+        contract
+      ),
+    /breaking v1 placeholder change/
+  );
+
+  // Turning a string key into an object under v1 is rejected
+  const brokenShapeEn = structuredClone(sourceEn);
+  brokenShapeEn.common.save = { label: 'Save' };
+  assert.throws(
+    () =>
+      assertCompatibleBaselineUpgrade(
+        currentFlat,
+        contract,
+        flattenStrings(brokenShapeEn),
+        contract
+      ),
+    /breaking v1 baseline change/
+  );
+});
+
+test('validator enforces strict Language Pack v1 negative cases', async () => {
+  const contract = await readJson(path.join(ROOT, 'contract', 'message-contract-v1.json'));
+  const enFlat = flattenStrings(await readJson(path.join(ROOT, 'source', 'en.json')));
+
+  assert.throws(
+    () => validateTranslationsAgainstBaseline('ja', enFlat, { common: { 'a.b': 'x' } }, contract),
+    /dotted translation key/
+  );
+  assert.throws(
+    () =>
+      validateTranslationsAgainstBaseline(
+        'ja',
+        enFlat,
+        JSON.parse('{"__proto__":{"x":"y"}}'),
+        contract
+      ),
+    /dangerous key/
+  );
+  assert.throws(
+    () => validateTranslationsAgainstBaseline('ja', enFlat, { common: { save: ['a'] } }, contract),
+    /array-valued message/
+  );
+  assert.throws(
+    () =>
+      validateTranslationsAgainstBaseline(
+        'ja',
+        enFlat,
+        { unknown_namespace: { key: 'val' } },
+        contract
+      ),
+    /outside known English namespace/
+  );
+  assert.throws(
+    () =>
+      validateTranslationsAgainstBaseline(
+        'ja',
+        enFlat,
+        { fullweb: { upgrade_wizard: { a: 'b' } } },
+        contract
+      ),
+    /reserved Full Web module namespace/
+  );
+  assert.throws(
+    () =>
+      validateRichMessageValue(
+        'oauth_model_alias.delete_alias_confirm',
+        '<code class="x">a</code>',
+        ['code'],
+        ['code']
+      ),
+    /malformed, numeric, or attributed tag/
+  );
+  assert.throws(
+    () =>
+      validateRichMessageValue(
+        'oauth_model_alias.delete_alias_confirm',
+        '<0>a</0>',
+        ['code'],
+        ['code']
+      ),
+    /malformed, numeric, or attributed tag/
+  );
+  assert.throws(() => canonicalLocale('cimode'), /reserved locale/);
+  assert.throws(
+    () =>
+      validateLanguagePackDocument(
+        {
+          schemaVersion: 1,
+          messageContractVersion: 1,
+          locale: 'ja',
+          nativeName: '日本語',
+          direction: 'ltr',
+          translations: {},
+        },
+        enFlat,
+        contract,
+        2 * 1024 * 1024 + 1
+      ),
+    /exceeds 2097152 bytes/
+  );
+  assert.deepEqual(extractPlaceholders('Hello {{name}} and {count}'), {
+    double: ['name'],
+    single: ['count'],
+  });
+});

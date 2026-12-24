@@ -22,22 +22,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm run sync:upstream -- --ref "${{ inputs.ref }}"
-      - run: npm run validate
+      - name: Sync upstream English baseline and message contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_REF: ${{ inputs.ref }}
+        run: npm run sync:upstream -- --ref "$SYNC_REF"
+      - name: Validate and rebuild Registry
+        run: npm run check
       - name: Open source-sync PR when changed
         env:
           GH_TOKEN: ${{ github.token }}
           SYNC_REF: ${{ inputs.ref }}
         run: |
-          if git diff --quiet -- source/en.json; then
-            echo "No source change"
+          if [ -z "$(git status --porcelain -- source/ contract/ dist/)" ]; then
+            echo "No source or contract change"
             exit 0
           fi
           branch="sync/cpamp-${GITHUB_RUN_ID}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add source/en.json
+          git add source/ contract/ dist/
           git commit -m "chore: sync CPAMP English source from ${SYNC_REF}"
           git push origin "$branch"
-          gh pr create --base main --head "$branch" --title "chore: sync CPAMP English source from ${SYNC_REF}" --body "Automated source-sync PR. Review the upstream ref and message-contract impact before merging."
+          gh pr create --base main --head "$branch" --title "chore: sync CPAMP English source from ${SYNC_REF}" --body "Automated source-sync PR. Review the upstream ref, message-contract impact, and rebuilt dist/ artifacts before merging."

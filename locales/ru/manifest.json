@@ -3,11 +3,12 @@
   "locale": "ru",
   "nativeName": "Русский",
   "direction": "ltr",
-  "status": "legacy-seed",
-  "publishable": false,
+  "status": "community",
+  "publishable": true,
+  "messageContractVersion": 1,
   "provenance": {
-    "repository": "seakee/CPA-Manager-Plus",
-    "ref": "1ea181093df14a4297c12a3ea3050acd84849cdc",
+    "repository": "cpamp-hq/cpamp",
+    "ref": "d004803476f5ef2e9de6b201b81d978f5cbdc2c8",
     "path": "apps/web/src/i18n/locales/ru.json",
     "license": "MIT"
   }

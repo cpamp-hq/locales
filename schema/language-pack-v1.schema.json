@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://for-cpamp.github.io/Locales/schema/language-pack-v1.schema.json",
+  "$id": "https://cpamp-hq.github.io/locales/schema/language-pack-v1.schema.json",
   "title": "CPAMP Language Pack v1",
   "type": "object",
   "additionalProperties": false,
@@ -17,8 +17,7 @@
       "const": 1
     },
     "messageContractVersion": {
-      "type": "integer",
-      "minimum": 1
+      "const": 1
     },
     "locale": {
       "type": "string",
@@ -44,6 +43,7 @@
     "messageObject": {
       "type": "object",
       "propertyNames": {
+        "pattern": "^[^.]+$",
         "not": {
           "enum": [
             "__proto__",

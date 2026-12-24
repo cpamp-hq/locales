@@ -279,7 +279,17 @@ async function copyTree(srcDir, dstDir) {
 }
 
 export async function buildRegistry(rootDir = ROOT, options = {}) {
-  const { verify = false, pruneRetired = false, baseRef = null, silent = false } = options;
+  const {
+    verify = false,
+    pruneRetired = false,
+    baseRef = null,
+    baseRefs = null,
+    silent = false,
+  } = options;
+  const effectiveBaseRefs = [
+    ...(Array.isArray(baseRefs) ? baseRefs : []),
+    ...(baseRef ? [baseRef] : []),
+  ].filter((ref, idx, arr) => Boolean(ref) && arr.indexOf(ref) === idx);
   const log = (...args) => {
     if (!silent) console.log(...args);
   };
@@ -438,11 +448,11 @@ export async function buildRegistry(rootDir = ROOT, options = {}) {
           throw new Error(`dist/${relPath} differs from deterministic build output; run npm run build`);
         }
       }
-      if (baseRef) {
-        await enforceBaseRefPackRetention(rootDir, distDir, baseRef, catalog);
+      for (const ref of effectiveBaseRefs) {
+        await enforceBaseRefPackRetention(rootDir, distDir, ref, catalog);
       }
       log(
-        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))${baseRef ? `; retention verified against ${baseRef}` : ''}`
+        `verified dist/ inventory: ${expectedFiles.length} allowlisted file(s) (${languages.length} current, ${retainedCount} retained prior pack(s))${effectiveBaseRefs.length > 0 ? `; retention verified against [${effectiveBaseRefs.join(', ')}]` : ''}`
       );
       return { catalog, expectedFiles, retainedCount };
     }
@@ -461,7 +471,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const verify = args.includes('--verify');
   const pruneRetired = args.includes('--prune-retired');
-  const baseIdx = args.indexOf('--base-ref');
-  const baseRef = baseIdx >= 0 ? args[baseIdx + 1]?.trim() || null : null;
-  await buildRegistry(ROOT, { verify, pruneRetired, baseRef });
+  const baseRefs = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--base-ref' && args[i + 1]?.trim()) {
+      baseRefs.push(args[i + 1].trim());
+      i += 1;
+    }
+  }
+  await buildRegistry(ROOT, { verify, pruneRetired, baseRefs });
 }

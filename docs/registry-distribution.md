@@ -62,8 +62,9 @@ registry update, `npm run build` retains previously published, verified
 `packs/<locale>/<sha256>.json` artifacts alongside the new artifact. Each
 retained pack is re-verified for SHA-256 integrity, size bounds, and Language
 Pack v1 compatibility during every build and CI check. CI enforces retention
-against the base revision (`--base-ref`): artifacts still referenced by the
-previous `dist/catalog.json` cannot be deleted, and older retired hashes can be
+against both the Git base revision and the latest successful `github-pages`
+deployment SHA (`--base-ref`): artifacts still referenced by either live or
+base `dist/catalog.json` cannot be deleted, and older retired hashes can be
 pruned only when explicitly reviewed in `contract/pruned-packs.json` alongside
 `npm run build -- --prune-retired`.
 

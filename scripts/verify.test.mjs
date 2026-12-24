@@ -283,7 +283,7 @@ test('same-version breaking baseline placeholder or shape changes are rejected',
         flattenStrings(collapsedNsEn),
         contract
       ),
-    /breaking v1 baseline change at common: namespace object became string leaf/
+    /breaking v1 string leaf at frozen namespace path "common"/
   );
 
   // Introducing a brand-new namespace object under v1 is rejected (breaks pinned v1 clients)
@@ -451,14 +451,20 @@ test('base-ref retention check rejects deleting previous catalog pack and gates 
     /not listed in contract\/pruned-packs\.json/
   );
 
-  // Explicitly authorizing A in contract/pruned-packs.json allows pruning A while keeping B:
+  // Explicitly authorizing A in contract/pruned-packs.json allows pruning A when checking only HEAD (B):
   await writeFile(
     path.join(dir, 'contract', 'pruned-packs.json'),
     JSON.stringify([entryA.artifact], null, 2) + '\n'
   );
   await buildRegistry(dir, { verify: true, baseRef: 'HEAD', silent: true });
-});
 
+  // If release B was skipped on Pages and release A (HEAD~1) is still live, multi-base retention MUST reject pruning A:
+  const shaA = git('rev-parse', 'HEAD~1').trim();
+  await assert.rejects(
+    () => buildRegistry(dir, { verify: true, baseRefs: ['HEAD', shaA], silent: true }),
+    /cannot prune active pack/
+  );
+});
 test('writeFilesTransactionally rolls back all updated files when a later rename fails', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cpamp-locales-tx-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -497,4 +503,27 @@ test('writeFilesTransactionally rolls back all updated files when a later rename
   assert.equal(await readFile(f1, 'utf8'), '{"v":1}\n');
   assert.equal(await readFile(f2, 'utf8'), '{"c":1}\n');
   assert.equal(await readFile(f3, 'utf8'), '{"ref":"old"}\n');
+});
+
+test('two-step deletion then reuse of a frozen v1 namespace as a string leaf is rejected', async (t) => {
+  const { sourceEn, contract } = await createTempRepoFixture(t);
+  // Even when `language_manager` is absent from sourceEn (as after an earlier deletion),
+  // reusing `language_manager` as a string leaf breaks pinned v1 clients.
+  const reusedInSource = structuredClone(sourceEn);
+  reusedInSource.language_manager = 'Language Manager';
+  assert.throws(
+    () => validateMessageContractDocument(contract, flattenStrings(reusedInSource)),
+    /breaking v1 string leaf at frozen namespace path "language_manager"/
+  );
+
+  assert.throws(
+    () =>
+      validateTranslationsAgainstBaseline(
+        'ru',
+        flattenStrings(sourceEn),
+        { language_manager: 'Менеджер языков' },
+        contract
+      ),
+    /string value is forbidden where frozen v1 client defines a namespace object: language_manager/
+  );
 });

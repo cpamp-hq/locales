@@ -479,6 +479,13 @@ export function validateMessageContractDocument(contract, sourceMessages) {
       );
     }
   }
+  for (const key of sourceMessages.keys()) {
+    if (FROZEN_V1_CLIENT_NAMESPACE_SET.has(key)) {
+      throw new Error(
+        `breaking v1 string leaf at frozen namespace path "${key}" in source/en.json; coordinated contract version migration required`
+      );
+    }
+  }
 }
 
 export function assertCompatibleBaselineUpgrade(
@@ -614,8 +621,8 @@ export function validateTranslationsAgainstBaseline(locale, sourceMessages, targ
   }
 
   for (const key of target.keys()) {
-    if (sourceParentPaths.has(key)) {
-      throw new Error(`string value is forbidden where English defines a namespace object: ${key}`);
+    if (sourceParentPaths.has(key) || FROZEN_V1_CLIENT_NAMESPACE_SET.has(key)) {
+      throw new Error(`string value is forbidden where frozen v1 client defines a namespace object: ${key}`);
     }
     if (pluralBaseSet.has(key) && !sourceMessages.has(key)) {
       throw new Error(`non-plural string value is forbidden at plural family base: ${key}`);

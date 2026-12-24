@@ -8,23 +8,59 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'pages-main' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    outputs:
+      is_latest: ${{ steps.pre_deploy_head_check.outputs.is_latest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: Validate locale sources
-        run: npm run validate
+      - name: Validate locale sources and v1 contract compatibility
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            node scripts/validate.mjs --base-ref "origin/${BASE_REF}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            node scripts/validate.mjs --base-ref HEAD~1
+          else
+            npm run validate
+          fi
 
-      - name: Build deterministic Registry
-        run: npm run build
+      - name: Run publisher regression tests
+        run: npm test
 
-      - name: Verify generated Registry is committed
-        run: git diff --exit-code -- dist
+      - name: Verify committed Registry matches deterministic build allowlist and live retention policy
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          LIVE_CATALOG_URL: https://cpamp-hq.github.io/locales/catalog.json
+        run: |
+          args=(--verify --live-catalog-url "$LIVE_CATALOG_URL")
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            args+=(--base-ref "origin/${BASE_REF}")
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            args+=(--base-ref HEAD~1)
+          fi
+          node scripts/build.mjs "${args[@]}"
+          git diff --exit-code -- dist
+          untracked="$(git ls-files --others --ignored --exclude-standard -- dist; git ls-files --others --exclude-standard -- dist)"
+          if [ -n "$untracked" ]; then
+            echo "Uncommitted or ignored files in dist/:"
+            echo "$untracked"
+            exit 1
+          fi
 
       - name: Upload auditable Registry artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -35,26 +71,60 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Upload GitHub Pages artifact
+      - name: Check whether commit is still main HEAD before Pages deploy
+        id: pre_deploy_head_check
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          head_sha="$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')"
+          echo "main_head=${head_sha}"
+          echo "expected=${EXPECTED_SHA}"
+          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
+            echo "Skipping stale Pages artifact upload and deploy: main moved to ${head_sha}"
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pre_deploy_head_check.outputs.is_latest == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: dist/
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.validate.outputs.is_latest == 'true'
     needs: validate
     runs-on: ubuntu-latest
-    concurrency:
-      group: pages
-      cancel-in-progress: true
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Verify commit is still main HEAD
+        id: head_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          head_sha="$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')"
+          echo "main_head=${head_sha}"
+          echo "expected=${EXPECTED_SHA}"
+          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
+            echo "Skipping stale Pages deployment: main moved to ${head_sha}"
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Deploy Registry to GitHub Pages
         id: deployment
+        if: steps.head_check.outputs.is_latest == 'true'
         uses: actions/deploy-pages@v4

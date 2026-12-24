@@ -1,63 +1,186 @@
-import { access, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { access } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  ROOT, BUILTIN_LOCALES, MAX_PACK_BYTES, canonicalLocale, countLegacyArrays,
-  flattenStrings, localeDirectories, readJson, validateInterpolation,
-  validatePluralFamilies, validateRichMessages
+  LANGUAGE_PACK_SCHEMA_VERSION,
+  MAX_PACK_BYTES,
+  ROOT,
+  SUPPORTED_MESSAGE_CONTRACT_VERSION,
+  assertCompatibleBaselineUpgrade,
+  computeCoverage,
+  countLegacyArrays,
+  flattenStrings,
+  isPlainObject,
+  localeDirectories,
+  readJson,
+  stableJson,
+  validateLanguagePackDocument,
+  validateManifestDocument,
+  validateMessageContractDocument,
 } from './lib.mjs';
 
 const exists = async (file) => access(file).then(() => true, () => false);
-const dirs = await localeDirectories();
-let publishableCount = 0;
 
-for (const dir of dirs) {
-  const base = path.join(ROOT, 'locales', dir);
-  const manifest = await readJson(path.join(base, 'manifest.json'));
-  if (manifest.schemaVersion !== 1) throw new Error(`${dir}: manifest schemaVersion must be 1`);
-  const canonical = canonicalLocale(manifest.locale);
-  if (canonical !== manifest.locale) throw new Error(`${dir}: locale must be canonical (${canonical})`);
-  if (manifest.locale !== dir) throw new Error(`${dir}: directory and manifest locale differ`);
-  if (!manifest.nativeName?.trim()) throw new Error(`${dir}: nativeName is required`);
-  if (!['ltr', 'rtl'].includes(manifest.direction)) throw new Error(`${dir}: invalid direction`);
-  if (BUILTIN_LOCALES.has(manifest.locale)) throw new Error(`${dir}: built-in locale cannot be Community`);
-
-  if (!manifest.publishable) {
-    const legacyFile = path.join(base, 'legacy.json');
-    if (!(await exists(legacyFile))) throw new Error(`${dir}: non-publishable legacy seed requires legacy.json`);
-    const legacy = await readJson(legacyFile);
-    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error(`${dir}: legacy root must be object`);
-    console.log(`legacy seed ${dir}: preservation only; arrays=${countLegacyArrays(legacy)}`);
-    continue;
+function readGitJsonAtRef(rootDir, gitRef, repoRelativePath) {
+  try {
+    const raw = execFileSync('git', ['show', `${gitRef}:${repoRelativePath}`], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return JSON.parse(raw);
+  } catch (error) {
+    const stderr = String(error?.stderr ?? '');
+    if (
+      stderr.includes('does not exist') ||
+      stderr.includes('exists on disk, but not in') ||
+      stderr.includes('Not a valid object name')
+    ) {
+      return null;
+    }
+    throw error;
   }
-
-  publishableCount += 1;
-  if (manifest.status !== 'community') throw new Error(`${dir}: publishable locale must use status=community`);
-  if (!Number.isInteger(manifest.messageContractVersion) || manifest.messageContractVersion < 1) throw new Error(`${dir}: messageContractVersion required`);
-  if (manifest.direction !== 'ltr') throw new Error(`${dir}: RTL is not production-supported yet`);
-
-  const translationsFile = path.join(base, 'translations.json');
-  if (!(await exists(translationsFile))) throw new Error(`${dir}: translations.json required`);
-  if (Buffer.byteLength(await readFile(translationsFile)) > MAX_PACK_BYTES) throw new Error(`${dir}: translations.json exceeds ${MAX_PACK_BYTES} bytes`);
-
-  const sourceFile = path.join(ROOT, 'source', 'en.json');
-  const contractFile = path.join(ROOT, 'contract', `message-contract-v${manifest.messageContractVersion}.json`);
-  if (!(await exists(sourceFile))) throw new Error(`${dir}: source/en.json is not frozen`);
-  if (!(await exists(contractFile))) throw new Error(`${dir}: message contract missing`);
-
-  const source = flattenStrings(await readJson(sourceFile));
-  const target = flattenStrings(await readJson(translationsFile));
-  const contract = await readJson(contractFile);
-  if (contract.messageContractVersion !== manifest.messageContractVersion) throw new Error(`${dir}: contract version mismatch`);
-
-  validateInterpolation(source, target);
-  validatePluralFamilies(manifest.locale, source, target);
-  validateRichMessages(contract, target);
-
-  const covered = [...source.keys()].filter((key) => target.has(key)).length;
-  console.log(`publishable ${dir}: ${target.size} messages, exact-key coverage ${covered}/${source.size}`);
 }
 
-const status = await readJson(path.join(ROOT, 'contract', 'status.json'));
-if (publishableCount > 0 && status.status !== 'active') throw new Error('publishable locales exist while message contract is inactive');
+export async function validateRepository(rootDir = ROOT, options = {}) {
+  const { silent = false, baseRef = null } = options;
+  const log = (...args) => {
+    if (!silent) console.log(...args);
+  };
 
-console.log(`validation complete: ${dirs.length} locale directories, ${publishableCount} publishable`);
+  const status = await readJson(path.join(rootDir, 'contract', 'status.json'));
+  if (!isPlainObject(status) || !['pending-i18n-a', 'active'].includes(status.status)) {
+    throw new Error('contract/status.json status must be "pending-i18n-a" or "active"');
+  }
+  if (typeof status.publishable !== 'boolean') {
+    throw new Error('contract/status.json publishable must be a boolean');
+  }
+  if (status.status === 'active') {
+    if (!status.publishable) {
+      throw new Error('contract/status.json active contract must set publishable: true');
+    }
+    if (status.messageContractVersion !== SUPPORTED_MESSAGE_CONTRACT_VERSION) {
+      throw new Error(
+        `contract/status.json active contract requires messageContractVersion=${SUPPORTED_MESSAGE_CONTRACT_VERSION} (got ${String(status.messageContractVersion)})`
+      );
+    }
+  } else if (status.publishable || status.messageContractVersion !== null) {
+    throw new Error(
+      'contract/status.json pending contract must set publishable: false and messageContractVersion: null'
+    );
+  }
+
+  let activeSource = null;
+  let activeContract = null;
+  if (status.status === 'active') {
+    const sourceFile = path.join(rootDir, 'source', 'en.json');
+    const contractFile = path.join(
+      rootDir,
+      'contract',
+      `message-contract-v${status.messageContractVersion}.json`
+    );
+    if (!(await exists(sourceFile))) throw new Error('source/en.json is missing while contract is active');
+    if (!(await exists(contractFile))) {
+      throw new Error(`contract/message-contract-v${status.messageContractVersion}.json is missing`);
+    }
+    activeContract = await readJson(contractFile);
+    activeSource = flattenStrings(await readJson(sourceFile), activeContract.limits);
+    validateMessageContractDocument(activeContract, activeSource);
+    if (activeContract.messageContractVersion !== status.messageContractVersion) {
+      throw new Error('contract/status.json messageContractVersion does not match contract file');
+    }
+
+    if (baseRef) {
+      const baseEnglish = readGitJsonAtRef(rootDir, baseRef, 'source/en.json');
+      const baseContract = readGitJsonAtRef(
+        rootDir,
+        baseRef,
+        `contract/message-contract-v${status.messageContractVersion}.json`
+      );
+      if (baseEnglish && baseContract) {
+        const baseSource = flattenStrings(baseEnglish, baseContract.limits);
+        assertCompatibleBaselineUpgrade(baseSource, baseContract, activeSource, activeContract);
+        log(`baseline compatibility check passed against ${baseRef}`);
+      } else {
+        log(`baseline compatibility check skipped (${baseRef} has no active v${status.messageContractVersion} baseline yet)`);
+      }
+    }
+  }
+
+  const dirs = await localeDirectories(rootDir);
+  let publishableCount = 0;
+
+  for (const dir of dirs) {
+    const base = path.join(rootDir, 'locales', dir);
+    const manifest = await readJson(path.join(base, 'manifest.json'));
+    validateManifestDocument(manifest, dir);
+
+    if (!manifest.publishable) {
+      const legacyFile = path.join(base, 'legacy.json');
+      if (!(await exists(legacyFile))) {
+        throw new Error(`${dir}: non-publishable legacy seed requires legacy.json`);
+      }
+      const legacy = await readJson(legacyFile);
+      if (!isPlainObject(legacy)) throw new Error(`${dir}: legacy root must be object`);
+      log(`legacy seed ${dir}: preservation only; arrays=${countLegacyArrays(legacy)}`);
+      continue;
+    }
+
+    publishableCount += 1;
+    if (status.status !== 'active' || !activeSource || !activeContract) {
+      throw new Error(`${dir}: publishable locale requires an active message contract`);
+    }
+    if (manifest.status !== 'community') {
+      throw new Error(`${dir}: publishable locale must use status=community`);
+    }
+    if (manifest.messageContractVersion !== status.messageContractVersion) {
+      throw new Error(
+        `${dir}: manifest messageContractVersion (${manifest.messageContractVersion}) must match active contract (${status.messageContractVersion})`
+      );
+    }
+    if (manifest.direction !== 'ltr') {
+      throw new Error(`${dir}: RTL is not production-supported yet`);
+    }
+
+    const translationsFile = path.join(base, 'translations.json');
+    if (!(await exists(translationsFile))) throw new Error(`${dir}: translations.json required`);
+
+    const translations = await readJson(translationsFile);
+    const pack = {
+      schemaVersion: LANGUAGE_PACK_SCHEMA_VERSION,
+      messageContractVersion: manifest.messageContractVersion,
+      locale: manifest.locale,
+      nativeName: manifest.nativeName,
+      direction: manifest.direction,
+      translations,
+    };
+    const packBody = stableJson(pack) + '\n';
+    const packBytes = Buffer.byteLength(packBody, 'utf8');
+    const maxPackBytes = activeContract.limits?.maxPackBytes ?? MAX_PACK_BYTES;
+    const flattened = validateLanguagePackDocument(pack, activeSource, activeContract, packBytes);
+    if (packBytes > maxPackBytes) {
+      throw new Error(`${dir}: wrapped language pack (${packBytes} bytes) exceeds ${maxPackBytes} bytes`);
+    }
+
+    const coverage = computeCoverage(activeSource, flattened.messages);
+    const covered = [...activeSource.keys()].filter((key) => flattened.messages.has(key)).length;
+    log(
+      `publishable ${dir}: ${flattened.messages.size} messages, exact-key coverage ${covered}/${activeSource.size} (${(coverage * 100).toFixed(2)}%), artifact ${packBytes} bytes`
+    );
+  }
+
+  if (publishableCount > 0 && status.status !== 'active') {
+    throw new Error('publishable locales exist while message contract is inactive');
+  }
+
+  log(`validation complete: ${dirs.length} locale directories, ${publishableCount} publishable`);
+  return { dirs, publishableCount, status, activeSource, activeContract };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const baseIdx = args.indexOf('--base-ref');
+  const baseRef = baseIdx >= 0 ? args[baseIdx + 1]?.trim() || null : null;
+  await validateRepository(ROOT, { baseRef });
+}

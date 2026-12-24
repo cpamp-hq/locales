@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://for-cpamp.github.io/Locales/schema/locale-source-manifest-v1.schema.json",
+  "$id": "https://cpamp-hq.github.io/locales/schema/locale-source-manifest-v1.schema.json",
   "title": "CPAMP Community Locale Source Manifest v1",
   "type": "object",
   "additionalProperties": false,
@@ -43,8 +43,7 @@
       "type": "boolean"
     },
     "messageContractVersion": {
-      "type": "integer",
-      "minimum": 1
+      "const": 1
     },
     "provenance": {
       "type": "object",
@@ -57,17 +56,47 @@
       ],
       "properties": {
         "repository": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "ref": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "path": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "license": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "publishable": {
+        "const": true
+      }
+    },
+    "required": [
+      "publishable"
+    ]
+  },
+  "then": {
+    "required": [
+      "messageContractVersion"
+    ],
+    "properties": {
+      "status": {
+        "const": "community"
+      },
+      "direction": {
+        "const": "ltr"
+      },
+      "messageContractVersion": {
+        "const": 1
       }
     }
   }

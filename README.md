@@ -13,24 +13,20 @@ This repository is the community contribution and registry source for those exte
 - Future languages use the same Language Pack format and review path.
 - Users may also import compatible custom Language Packs without contributing them here.
 
-## Bootstrap state
+## Contract status
 
-This repository is initialized before CPAMP's I18N-A message-contract cleanup is complete.
+`messageContractVersion: 1` is active (`contract/status.json`, `contract/message-contract-v1.json`, `source/en.json`).
 
-The imported Traditional Chinese and Russian resources are therefore stored as **legacy seeds** and are intentionally **not publishable Language Pack v1 artifacts yet**. They preserve existing translation work while the main CPAMP repository removes fixed four-language branches, array-valued messages, and freezes `messageContractVersion: 1`.
-
-Until that contract is ready:
-
-- legacy seeds are not advertised as installable Registry artifacts;
-- generated `dist/` contains only locales explicitly marked `publishable: true`;
-- CI rejects publishable locales that do not satisfy Language Pack v1.
+- `zh-TW` and `ru` are migrated as publishable Language Pack v1 **Community** locales (`publishable: true`).
+- Generated `dist/` contains `catalog.json` and immutable content-addressed packs under `packs/<locale>/<sha256>.json` for all locales marked `publishable: true`.
+- CI enforces the full CPAMP Language Pack v1 / Message Contract v1 rules before any change can be merged.
 
 ## Repository model
 
 ```text
-schema/                 Language Pack / catalog schemas
-contract/               Message-contract metadata
-source/                 Canonical English baseline after I18N-A
+schema/                 Language Pack / catalog / manifest schemas
+contract/               Active message-contract metadata and rules
+source/                 Canonical English baseline (source/en.json)
 locales/<locale>/       Community locale source and manifest
 scripts/                Validation/build/sync tooling
 dist/                   Generated registry output
@@ -60,7 +56,7 @@ two outputs:
 Expected Registry endpoint:
 
 ```text
-https://for-cpamp.github.io/Locales/catalog.json
+https://cpamp-hq.github.io/locales/catalog.json
 ```
 
 The Pages deployment requires a one-time repository setting:

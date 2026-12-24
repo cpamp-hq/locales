@@ -11,13 +11,9 @@ Community Language Packs.
 4. Rich-message components are allowed only when the active message contract explicitly lists them.
 5. Do not include credentials, tokens, private URLs, or request contents.
 
-## Bootstrap state
+## Publishable locale layout
 
-`zh-TW` and `ru` are legacy seeds with `publishable: false`.
-Do not make them publishable until CPAMP I18N-A freezes the English source and
-`messageContractVersion: 1`.
-
-After the contract is active, a publishable locale uses:
+`messageContractVersion: 1` is active. A publishable Community locale uses:
 
 ```text
 locales/<locale>/
@@ -28,10 +24,9 @@ locales/<locale>/
 Run:
 
 ```bash
-npm run validate
-npm run build
+npm run check
 git diff --exit-code -- dist
 ```
 
 Coverage below 100% is allowed because missing messages fall back to English.
-Generated `dist/` output must not be hand-edited.
+Generated `dist/` output must not be hand-edited; always regenerate it via `npm run build` (or `npm run check`). Normal builds retain prior verified `dist/packs/<locale>/<sha256>.json` artifacts to keep open client dialogs working across updates.

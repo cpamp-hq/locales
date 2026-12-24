@@ -1,6 +1,29 @@
 {
   "schemaVersion": 1,
-  "messageContractVersion": null,
-  "sourceRevision": null,
-  "languages": []
+  "messageContractVersion": 1,
+  "sourceRevision": "sha256:b54489a5918c43d2b681ffe075cde4732c95f2e010c816e926bd607a8e0a032d",
+  "languages": [
+    {
+      "locale": "ru",
+      "nativeName": "Русский",
+      "direction": "ltr",
+      "coverage": 0.989059,
+      "messageContractVersion": 1,
+      "sourceRevision": "sha256:b54489a5918c43d2b681ffe075cde4732c95f2e010c816e926bd607a8e0a032d",
+      "artifact": "packs/ru/de9ed196355f6a827e5cf5d15b9c9805fbae510e2ca7bea0ce7208a20bba7000.json",
+      "sha256": "de9ed196355f6a827e5cf5d15b9c9805fbae510e2ca7bea0ce7208a20bba7000",
+      "size": 910511
+    },
+    {
+      "locale": "zh-TW",
+      "nativeName": "繁體中文",
+      "direction": "ltr",
+      "coverage": 0.988201,
+      "messageContractVersion": 1,
+      "sourceRevision": "sha256:b54489a5918c43d2b681ffe075cde4732c95f2e010c816e926bd607a8e0a032d",
+      "artifact": "packs/zh-TW/d4da21fe92d566918a532e61abd6b0cab0f00169adbbd56d98a3a6ccc25a0ab6.json",
+      "sha256": "d4da21fe92d566918a532e61abd6b0cab0f00169adbbd56d98a3a6ccc25a0ab6",
+      "size": 568910
+    }
+  ]
 }

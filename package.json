@@ -1,5 +1,5 @@
 {
-  "name": "@for-cpamp/locales",
+  "name": "@cpamp-hq/locales",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,9 @@
   "scripts": {
     "validate": "node scripts/validate.mjs",
     "build": "node scripts/build.mjs",
-    "check": "node scripts/validate.mjs && node scripts/build.mjs",
+    "verify:dist": "node scripts/build.mjs --verify",
+    "test": "node --test scripts/verify.test.mjs",
+    "check": "node scripts/validate.mjs && node scripts/build.mjs && node scripts/build.mjs --verify && node --test scripts/verify.test.mjs",
     "sync:upstream": "node scripts/sync-upstream.mjs"
   }
 }

@@ -23,13 +23,13 @@ artifact and deployed through the protected `github-pages` environment.
 Expected production paths:
 
 ```text
-https://for-cpamp.github.io/Locales/catalog.json
-https://for-cpamp.github.io/Locales/packs/<locale>/<sha256>.json
+https://cpamp-hq.github.io/locales/catalog.json
+https://cpamp-hq.github.io/locales/packs/<locale>/<sha256>.json
 ```
 
-Only manifests with `publishable: true` are emitted into the catalog. During
-the I18N-A bootstrap period, `zh-TW` and `ru` remain legacy seeds and the
-production catalog is intentionally empty.
+Only manifests with `publishable: true` are emitted into the catalog. With
+`messageContractVersion: 1` active, `zh-TW` and `ru` are published as the
+initial Community Language Pack v1 artifacts.
 
 ## Repository setup requirement
 
@@ -42,7 +42,7 @@ Settings → Pages → Build and deployment → Source: GitHub Actions
 No personal access token or deployment secret is required. The deployment job
 uses GitHub's OIDC flow with `pages: write` and `id-token: write`.
 
-## Release model
+## Release model and pack retention
 
 Locale wording changes do not create GitHub Releases. A merge to `main`
 creates a new Registry deployment.
@@ -56,6 +56,22 @@ packs/<locale>/<sha256>.json
 A changed pack gets a new path. Existing SHA-addressed pack paths are immutable.
 The mutable entry point is only `catalog.json`, which points clients to the
 current immutable pack artifact.
+
+To prevent 404 errors for clients that fetched `catalog.json` shortly before a
+registry update, `npm run build` retains previously published, verified
+`packs/<locale>/<sha256>.json` artifacts alongside the new artifact. Each
+retained pack is re-verified for SHA-256 integrity, size bounds, and Language
+Pack v1 compatibility during every build and CI check. CI enforces retention
+against both the Git base revision (`--base-ref`) and the live GitHub Pages
+catalog (`--live-catalog-url https://cpamp-hq.github.io/locales/catalog.json`,
+failing closed on fetch or schema errors): artifacts still referenced by either
+the live or base `dist/catalog.json` cannot be deleted, and older retired hashes
+can be pruned only when explicitly reviewed in `contract/pruned-packs.json`
+alongside `npm run build -- --prune-retired`.
+
+Every published `dist/` bundle also includes `LICENSE` and `NOTICE.md` alongside
+`catalog.json` and `packs/` to preserve MIT license and provenance notices
+without modifying the strict Language Pack JSON envelope.
 
 ## Runtime trust boundary
 
